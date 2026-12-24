@@ -1,0 +1,32 @@
+FOODBRIDGE AI BACKEND - ADMIN SETUP
+
+1. Copy .env.example to .env in this backend folder.
+2. Fill in MONGODB_URI, JWT_SECRET, JWT_REFRESH_SECRET.
+3. Fill in ADMIN_NAME, ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_PHONE, ADMIN_ADDRESS, ADMIN_CITY.
+4. Open CMD in this backend folder and run:
+   npm install
+   npm run create:admin
+5. Start the API:
+   npm run dev
+6. Admin login:
+   POST http://localhost:5000/api/auth/login
+   JSON body:
+   {
+     "email": "the ADMIN_EMAIL value",
+     "password": "the ADMIN_PASSWORD value"
+   }
+7. Copy data.accessToken from the response and use:
+   Authorization: Bearer YOUR_ADMIN_ACCESS_TOKEN
+   for /api/admin endpoints.
+
+IMPORTANT:
+- Do not upload your real .env file or share real passwords/API keys.
+- The create-admin script creates an admin once. If that email already belongs to
+  a normal donor/receiver account, it stops; use a different ADMIN_EMAIL.
+- Forgot-password email is not functional in this project yet. email.service.js
+  intentionally reports that no email provider is configured. A real SMTP/email
+  integration must be added before password reset by email can work.
+- Cloudinary image upload needs all three CLOUDINARY_* values.
+- Gemini AI needs GEMINI_API_KEY; without it, the service uses its database fallback.
+- All JavaScript files passed `node --check`. This is a syntax check only, not a
+  live MongoDB/API integration test.

@@ -1,0 +1,103 @@
+import { Donation } from '../models/Donation.js';
+import { Review } from '../models/Review.js';
+import { ApiError } from '../utils/ApiError.js';
+import { ApiResponse } from '../utils/ApiResponse.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { haversineDistanceKm } from '../utils/geo.js';
+import { escapeRegex, sanitizeString } from '../utils/sanitize.js';
+
+export const listDonations = asyncHandler(async (req, res) => {
+  await Donation.updateMany(
+    {
+      status: { $in: ['Available', 'Requested'] },
+      pickupDeadline: { $lt: new Date() },
+    },
+    { $set: { status: 'Expired' } }
+  );
+
+  const search = sanitizeString(req.query.search, 120);
+  const category = sanitizeString(req.query.category, 60);
+  const city = sanitizeString(req.query.city, 80);
+  const status = sanitizeString(req.query.status, 40);
+  const maxDistance = req.query.maxDistance ? Number(req.query.maxDistance) : null;
+  const hasLat = req.query.lat !== undefined && req.query.lat !== '';
+  const hasLng = req.query.lng !== undefined && req.query.lng !== '';
+  const lat = hasLat ? Number(req.query.lat) : null;
+  const lng = hasLng ? Number(req.query.lng) : null;
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
+
+  const query = {};
+  if (status && status.toLowerCase() !== 'all') {
+    query.status = status;
+  } else {
+    query.status = { $in: ['Available', 'Requested'] };
+    query.quantity = { $gt: 0 };
+  }
+  if (category && category.toLowerCase() !== 'all') query.category = category;
+  if (city && city.toLowerCase() !== 'all') query.city = city;
+  if (search) {
+    const regex = new RegExp(escapeRegex(search), 'i');
+    query.$or = [{ title: regex }, { description: regex }, { city: regex }, { category: regex }];
+  }
+
+  const skip = (page - 1) * limit;
+  const [docs, total, cities, categories] = await Promise.all([
+    Donation.find(query)
+      .populate('donor', 'name organizationName accountType city')
+      .sort({ pickupDeadline: 1 })
+      .skip(skip)
+      .limit(limit),
+    Donation.countDocuments(query),
+    Donation.distinct('city'),
+    Donation.distinct('category'),
+  ]);
+
+  let items = docs.map((d) => {
+    const obj = d.toObject();
+    obj.distanceKm = haversineDistanceKm(lat, lng, obj.latitude, obj.longitude);
+    return obj;
+  });
+
+  if (
+    Number.isFinite(maxDistance) &&
+    maxDistance > 0 &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng)
+  ) {
+    items = items.filter((d) => d.distanceKm !== null && d.distanceKm <= maxDistance);
+  }
+
+  res.json(
+    new ApiResponse(
+      200,
+      {
+        items,
+        pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+        filters: { cities: cities.sort(), categories: categories.sort() },
+      },
+      'Donations retrieved'
+    )
+  );
+});
+
+export const getDonationById = asyncHandler(async (req, res) => {
+  const donation = await Donation.findById(req.params.id).populate(
+    'donor',
+    'name organizationName accountType city phone'
+  );
+  if (!donation) throw new ApiError(404, 'Donation listing not found');
+
+  const donorReviews = await Review.find({ donor: donation.donor._id })
+    .populate('receiver', 'name organizationName')
+    .sort({ createdAt: -1 })
+    .limit(4);
+
+  res.json(
+    new ApiResponse(
+      200,
+      { ...donation.toObject(), donorReviews },
+      'Donation details retrieved'
+    )
+  );
+});
