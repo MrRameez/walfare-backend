@@ -1,3 +1,4 @@
+
 import mongoose from 'mongoose';
 import { Donation } from '../models/Donation.js';
 import { DonationRequest } from '../models/DonationRequest.js';
@@ -6,12 +7,19 @@ import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
+const isStatus = (value, expected) =>
+  String(value || '').toLowerCase() === expected.toLowerCase();
+
 export const listRequests = asyncHandler(async (req, res) => {
   let query = {};
+
   if (req.user.role === 'receiver') {
     query = { receiver: req.user._id };
   } else if (req.user.role === 'donor') {
-    const myDonationIds = await Donation.find({ donor: req.user._id }).distinct('_id');
+    const myDonationIds = await Donation.find({
+      donor: req.user._id,
+    }).distinct('_id');
+
     query = { donation: { $in: myDonationIds } };
   }
 
@@ -20,7 +28,9 @@ export const listRequests = asyncHandler(async (req, res) => {
     .populate('receiver', 'name organizationName city phone')
     .sort({ createdAt: -1 });
 
-  res.json(new ApiResponse(200, list, 'Requests retrieved'));
+  res.json(
+    new ApiResponse(200, list, 'Requests retrieved successfully')
+  );
 });
 
 export const acceptRequest = asyncHandler(async (req, res) => {
@@ -28,36 +38,64 @@ export const acceptRequest = asyncHandler(async (req, res) => {
 
   const runAccept = async (activeSession) => {
     const opts = activeSession ? { session: activeSession } : {};
-    const record = await DonationRequest.findById(req.params.id, null, opts);
-    if (!record) throw new ApiError(404, 'Request not found');
-    if (record.status !== 'Pending') {
+
+    const record = await DonationRequest.findById(
+      req.params.id,
+      null,
+      opts
+    );
+
+    if (!record) {
+      throw new ApiError(404, 'Request not found');
+    }
+
+    if (!isStatus(record.status, 'Pending')) {
       throw new ApiError(400, 'Only pending requests can be accepted');
     }
 
-    const donation = await Donation.findById(record.donation, null, opts);
-    if (!donation) throw new ApiError(404, 'Donation not found');
-    if (String(donation.donor) !== String(req.user._id) && req.user.role !== 'admin') {
+    const donation = await Donation.findById(
+      record.donation,
+      null,
+      opts
+    );
+
+    if (!donation) {
+      throw new ApiError(404, 'Donation not found');
+    }
+
+    if (
+      String(donation.donor) !== String(req.user._id) &&
+      req.user.role !== 'admin'
+    ) {
       throw new ApiError(403, 'Not authorized to manage this request');
     }
 
-    // Atomic conditional quantity decrement prevents over-allocation race conditions
+    // Check donation availability and quantity
     const updatedDonation = await Donation.findOneAndUpdate(
       {
         _id: donation._id,
         quantity: { $gte: record.requestedQuantity },
-        status: { $in: ['Available', 'Requested'] },
+        status: { $in: [/^Available$/i, /^Requested$/i] },
       },
       {
         $inc: { quantity: -record.requestedQuantity },
       },
-      { new: true, ...opts }
+      {
+        new: true,
+        ...opts,
+      }
     );
 
     if (!updatedDonation) {
-      throw new ApiError(400, 'Insufficient remaining quantity to accept this request');
+      throw new ApiError(
+        400,
+        'Insufficient remaining quantity to accept this request'
+      );
     }
 
-    updatedDonation.status = updatedDonation.quantity === 0 ? 'Accepted' : 'Available';
+    updatedDonation.status =
+      updatedDonation.quantity === 0 ? 'Accepted' : 'Available';
+
     await updatedDonation.save(opts);
 
     record.status = 'Accepted';
@@ -75,41 +113,62 @@ export const acceptRequest = asyncHandler(async (req, res) => {
 
   try {
     let result;
+
     if (session) {
       try {
         await session.withTransaction(async () => {
           result = await runAccept(session);
         });
       } catch (txErr) {
-        // Standalone MongoDB instances without replica sets do not support transactions; fall back to atomic $inc update
-        if (txErr.message?.includes('Transaction numbers') || txErr.code === 20) {
+        const unsupported =
+          txErr.code === 20 ||
+          txErr.message?.includes('Transaction numbers');
+
+        if (unsupported) {
           result = await runAccept(null);
         } else {
           throw txErr;
         }
-      } finally {
-        await session.endSession();
       }
     } else {
       result = await runAccept(null);
     }
 
-    res.json(new ApiResponse(200, result, 'Request accepted and quantity reserved'));
-  } catch (err) {
-    throw err;
+    res.json(
+      new ApiResponse(
+        200,
+        result,
+        'Request accepted and quantity reserved'
+      )
+    );
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 });
 
 export const rejectRequest = asyncHandler(async (req, res) => {
   const record = await DonationRequest.findById(req.params.id);
-  if (!record) throw new ApiError(404, 'Request not found');
-  if (record.status !== 'Pending') {
+
+  if (!record) {
+    throw new ApiError(404, 'Request not found');
+  }
+
+  if (!isStatus(record.status, 'Pending')) {
     throw new ApiError(400, 'Only pending requests can be rejected');
   }
 
   const donation = await Donation.findById(record.donation);
-  if (!donation) throw new ApiError(404, 'Associated donation not found');
-  if (String(donation.donor) !== String(req.user._id) && req.user.role !== 'admin') {
+
+  if (!donation) {
+    throw new ApiError(404, 'Associated donation not found');
+  }
+
+  if (
+    String(donation.donor) !== String(req.user._id) &&
+    req.user.role !== 'admin'
+  ) {
     throw new ApiError(403, 'Not authorized to manage this request');
   }
 
@@ -118,9 +177,14 @@ export const rejectRequest = asyncHandler(async (req, res) => {
 
   const otherPending = await DonationRequest.exists({
     donation: donation._id,
-    status: 'Pending',
+    status: /^Pending$/i,
   });
-  if (!otherPending && donation.quantity > 0 && donation.status === 'Requested') {
+
+  if (
+    !otherPending &&
+    donation.quantity > 0 &&
+    isStatus(donation.status, 'Requested')
+  ) {
     donation.status = 'Available';
     await donation.save();
   }
@@ -132,20 +196,39 @@ export const rejectRequest = asyncHandler(async (req, res) => {
     type: 'status',
   });
 
-  res.json(new ApiResponse(200, record, 'Request rejected'));
+  res.json(
+    new ApiResponse(200, record, 'Request rejected successfully')
+  );
 });
 
 export const completeRequest = asyncHandler(async (req, res) => {
   const record = await DonationRequest.findById(req.params.id);
-  if (!record) throw new ApiError(404, 'Request not found');
-  if (record.status !== 'Accepted') {
-    throw new ApiError(400, 'Only accepted requests can be marked completed');
+
+  if (!record) {
+    throw new ApiError(404, 'Request not found');
+  }
+
+  if (!isStatus(record.status, 'Accepted')) {
+    throw new ApiError(
+      400,
+      'Only accepted requests can be marked completed'
+    );
   }
 
   const donation = await Donation.findById(record.donation);
-  if (!donation) throw new ApiError(404, 'Associated donation not found');
-  if (String(donation.donor) !== String(req.user._id) && req.user.role !== 'admin') {
-    throw new ApiError(403, 'Not authorized to complete this request');
+
+  if (!donation) {
+    throw new ApiError(404, 'Associated donation not found');
+  }
+
+  if (
+    String(donation.donor) !== String(req.user._id) &&
+    req.user.role !== 'admin'
+  ) {
+    throw new ApiError(
+      403,
+      'Not authorized to complete this request'
+    );
   }
 
   record.status = 'Completed';
@@ -153,8 +236,9 @@ export const completeRequest = asyncHandler(async (req, res) => {
 
   const openRequests = await DonationRequest.exists({
     donation: donation._id,
-    status: { $in: ['Pending', 'Accepted'] },
+    status: { $in: [/^Pending$/i, /^Accepted$/i] },
   });
+
   if (!openRequests && donation.quantity === 0) {
     donation.status = 'Completed';
     await donation.save();
@@ -167,5 +251,11 @@ export const completeRequest = asyncHandler(async (req, res) => {
     type: 'review',
   });
 
-  res.json(new ApiResponse(200, record, 'Pickup marked completed'));
+  res.json(
+    new ApiResponse(
+      200,
+      record,
+      'Pickup marked completed successfully'
+    )
+  );
 });
