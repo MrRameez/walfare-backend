@@ -20,6 +20,7 @@ export const getDashboard = asyncHandler(async (_req, res) => {
     recentDonations,
     recentRequests,
     contactMessages,
+    recentContacts,
   ] = await Promise.all([
     User.countDocuments(),
 
@@ -55,6 +56,11 @@ export const getDashboard = asyncHandler(async (_req, res) => {
     ContactMessage.countDocuments({
       status: /^New$/i,
     }),
+
+    ContactMessage.find()
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .select('name email subject message status createdAt'),
   ]);
 
   const recentActivity = [
@@ -97,6 +103,9 @@ export const getDashboard = asyncHandler(async (_req, res) => {
           expiredDonations,
           newContactMessages: contactMessages,
         },
+        recentDonations,
+        recentRequests,
+        recentContacts,
         recentActivity,
       },
       'Admin dashboard retrieved successfully'

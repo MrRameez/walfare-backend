@@ -24,20 +24,32 @@ export const submitContact = asyncHandler(async (req, res) => {
 });
 
 export const getPublicStats = asyncHandler(async (_req, res) => {
-  const [totalDonors, totalReceivers, availableDonations, completedDonations, cities, ratingAgg] =
-    await Promise.all([
-      User.countDocuments({ role: 'donor' }),
-      User.countDocuments({ role: 'receiver' }),
-      Donation.countDocuments({ status: { $in: ['Available', 'Requested'] }, quantity: { $gt: 0 } }),
-      Donation.countDocuments({ status: 'Completed' }),
-      Donation.distinct('city'),
-      Review.aggregate([{ $group: { _id: null, avg: { $avg: '$rating' } } }]),
-    ]);
+  const [
+    totalDonors,
+    totalReceivers,
+    totalDonations,
+    availableDonations,
+    completedDonations,
+    cities,
+    ratingAgg,
+  ] = await Promise.all([
+    User.countDocuments({ role: 'donor' }),
+    User.countDocuments({ role: 'receiver' }),
+    Donation.countDocuments(),
+    Donation.countDocuments({
+      status: { $in: ['Available', 'Requested'] },
+      quantity: { $gt: 0 },
+    }),
+    Donation.countDocuments({ status: 'Completed' }),
+    Donation.distinct('city'),
+    Review.aggregate([{ $group: { _id: null, avg: { $avg: '$rating' } } }]),
+  ]);
 
   res.json(
     new ApiResponse(200, {
       totalDonors,
       totalReceivers,
+      totalDonations,
       availableDonations,
       completedDonations,
       citiesCovered: cities.length,
