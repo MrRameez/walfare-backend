@@ -40,16 +40,25 @@ export const listDonations = asyncHandler(async (req, res) => {
   const query = {};
 
   // Status filtering
-  if (status && status.toLowerCase() !== 'all') {
-    query.status = {
-      $regex: `^${escapeRegex(status)}$`,
-      $options: 'i',
-    };
-  } else {
+  // The receiver workflow treats Requested donations as still requestable
+  // while they have remaining quantity. Therefore the public "Available"
+  // filter must include both Available and Requested listings.
+  if (!status || status.toLowerCase() === 'available') {
     query.status = {
       $in: ['Available', 'available', 'Requested', 'requested'],
     };
     query.quantity = { $gt: 0 };
+  } else if (status.toLowerCase() === 'requested') {
+    query.status = { $in: ['Requested', 'requested'] };
+    query.quantity = { $gt: 0 };
+  } else if (status.toLowerCase() === 'all') {
+    // No status constraint: include completed/expired records when the user
+    // explicitly selects "All statuses". Other filters still apply.
+  } else {
+    query.status = {
+      $regex: `^${escapeRegex(status)}$`,
+      $options: 'i',
+    };
   }
 
   // Category filtering

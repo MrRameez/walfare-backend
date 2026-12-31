@@ -127,10 +127,16 @@ export const createRequest = asyncHandler(async (req, res) => {
     { $set: { status: 'Requested' } }
   );
 
+  const receiverName = req.user.organizationName || req.user.name;
+  const notificationSummary = `${receiverName} requested ${requestedQuantity} ${donation.unit} from "${donation.title}".`;
+  const notificationMessage = message
+    ? `${notificationSummary} Receiver's message: ${message}`
+    : notificationSummary;
+
   await createNotification({
     user: donation.donor,
     title: 'New pickup request',
-    message: `${req.user.organizationName || req.user.name} requested ${requestedQuantity} ${donation.unit} from "${donation.title}".`,
+    message: notificationMessage,
     type: 'request',
   });
 
